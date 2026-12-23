@@ -1591,6 +1591,9 @@
         <option value="PHARMACY">Pharmacy</option>
       </select>
       <input type="text" id="manageAdminsSearch" placeholder="Search by username or facility..." style="margin-bottom:16px;">
+      <div style="display:flex; justify-content:flex-end; margin-bottom:12px;">
+        <button type="button" id="manageAdminsExportBtn" style="width:auto; margin:0; padding:8px 16px; font-size:13px; background:var(--ok);">⬇ Export Excel</button>
+      </div>
       <div id="manageAdminsList"><p style="font-size:13px; color:var(--muted);">Loading...</p></div>
     </div>
 
@@ -1641,6 +1644,9 @@
         <option value="PRONCR SOUTH">PRONCR SOUTH</option>
         <option value="PRONCR CENTRAL">PRONCR CENTRAL</option>
       </select>
+      <div style="display:flex; justify-content:flex-end; margin-bottom:12px;">
+        <button type="button" id="pharmacyListExportBtn" style="display:none; width:auto; margin:0; padding:8px 16px; font-size:13px; background:var(--ok);">⬇ Export Excel</button>
+      </div>
       <div id="pharmacyList"></div>
     </div>
 
@@ -2162,17 +2168,29 @@
   }
 
   // ---------- SHARED: STYLED EXCEL EXPORT (bold header, auto-fit columns, borders) ----------
-  async function downloadStyledExcel(filename, headers, rows) {
+  // opts (optional): { title, subtitle, sheetName } — may title sa itaas at salit-salitang kulay ng row
+  async function downloadStyledExcel(filename, headers, rows, opts) {
     await ensureExcelLibLoaded();
 
-    const wsData = [headers, ...rows];
+    const top = (opts && opts.title) ? 3 : 0; // title, subtitle, blank, saka header
+    const wsData = top ? [[opts.title], [opts.subtitle || ''], [], headers, ...rows] : [headers, ...rows];
     const worksheet = XLSX.utils.aoa_to_sheet(wsData);
 
     const borderStyle = { style: 'thin', color: { rgb: 'CCCCCC' } };
 
+    if (top) {
+      worksheet['!merges'] = [
+        { s: { r: 0, c: 0 }, e: { r: 0, c: headers.length - 1 } },
+        { s: { r: 1, c: 0 }, e: { r: 1, c: headers.length - 1 } }
+      ];
+      worksheet['A1'].s = { font: { bold: true, sz: 14, color: { rgb: '0054A6' } } };
+      worksheet['A2'].s = { font: { italic: true, color: { rgb: '555555' } } };
+      worksheet['!rows'] = [{ hpt: 22 }, { hpt: 16 }, { hpt: 6 }, { hpt: 28 }];
+    }
+
     // Header row: bold white text, PhilHealth blue background
     for (let c = 0; c < headers.length; c++) {
-      const cellRef = XLSX.utils.encode_cell({ r: 0, c: c });
+      const cellRef = XLSX.utils.encode_cell({ r: top, c: c });
       if (!worksheet[cellRef]) worksheet[cellRef] = { t: 's', v: headers[c] };
       worksheet[cellRef].s = {
         font: { bold: true, color: { rgb: 'FFFFFF' } },
@@ -2183,14 +2201,18 @@
     }
 
     // Data rows: thin borders, vertical-align top, wrap text
-    for (let r = 1; r < wsData.length; r++) {
+    for (let r = top + 1; r < wsData.length; r++) {
       for (let c = 0; c < headers.length; c++) {
         const cellRef = XLSX.utils.encode_cell({ r: r, c: c });
-        if (!worksheet[cellRef]) continue;
+        if (!worksheet[cellRef]) {
+          if (!top) continue;
+          worksheet[cellRef] = { t: 's', v: '' }; // para tuloy-tuloy ang border at kulay ng row
+        }
         worksheet[cellRef].s = {
           alignment: { vertical: 'top', wrapText: true },
           border: { top: borderStyle, bottom: borderStyle, left: borderStyle, right: borderStyle }
         };
+        if (top && (r - top) % 2 === 0) worksheet[cellRef].s.fill = { fgColor: { rgb: 'EAF2FB' } };
       }
     }
 
@@ -2205,10 +2227,10 @@
     });
 
     // I-freeze ang header row para laging nakikita habang nagsa-scroll
-    worksheet['!freeze'] = { xSplit: 0, ySplit: 1 };
+    worksheet['!freeze'] = { xSplit: 0, ySplit: top + 1 };
 
     const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, 'Sheet1');
+    XLSX.utils.book_append_sheet(workbook, worksheet, (opts && opts.sheetName) || 'Sheet1');
     XLSX.writeFile(workbook, filename);
   }
 
@@ -5319,6 +5341,7 @@
     if (error) {
       container.innerHTML = '<p style="font-size:13px; color:#a02b1f;">Error loading pharmacies.</p>';
       lastPharmacyListData = [];
+      currentPharmacyListFiltered = [];
       return;
     }
 
@@ -5329,6 +5352,9 @@
     const branchFilter = document.getElementById('pharmacyListBranchFilter');
     branchFilter.value = '';
     branchFilter.style.display = currentUser.role === 'ADMIN' ? 'block' : 'none';
+    // Export: IT accounts lang (ADMIN at BRANCH_ADMIN); ang server na ang naglilimita sa sariling branch
+    document.getElementById('pharmacyListExportBtn').style.display =
+      (currentUser.role === 'ADMIN' || currentUser.role === 'BRANCH_ADMIN') ? 'inline-block' : 'none';
     renderPharmacyList(lastPharmacyListData, true);
     updatePharmacyStrip(lastPharmacyListData);
   }
@@ -5431,6 +5457,49 @@
     if (btn) showPharmacyAccounts(btn.getAttribute('data-accred'));
   });
 
+  function exportDateStamp() {
+    return new Date().toLocaleDateString().replace(/\//g, '-');
+  }
+  function exportBranchLabel(selectedBranch) {
+    return currentUser.role === 'ADMIN' ? (selectedBranch || 'ALL BRANCHES') : (currentUser.branch || '—');
+  }
+
+  // Export ng Registered Pharmacies: isang row bawat registered account (naka-filter sa kasalukuyang search/branch)
+  async function exportPharmacyList() {
+    const list = currentPharmacyListFiltered || [];
+    const rows = [];
+    list.forEach(function(p) {
+      (p.accounts || []).forEach(function(a) {
+        rows.push([
+          rows.length + 1,
+          p.branch || '—',
+          p.facility || '—',
+          p.accreditation_no || '—',
+          a.username || '—',
+          a.role === 'PHARMACY_ADMIN' ? 'Pharmacy Admin' : 'Pharmacy Staff',
+          sysDate(a.created_at),
+          a.last_login ? sysDate(a.last_login) : 'Never'
+        ]);
+      });
+    });
+    if (rows.length === 0) {
+      Swal.fire({ icon: 'info', title: 'Nothing to export', text: 'No registered accounts match the current filter.' });
+      return;
+    }
+    const branch = exportBranchLabel(document.getElementById('pharmacyListBranchFilter').value);
+    await downloadStyledExcel(
+      'EGOS_Registered_Pharmacies_' + branch.replace(/\s+/g, '_') + '_' + exportDateStamp() + '.xlsx',
+      ['No.', 'Branch', 'Pharmacy Name', 'Accreditation No.', 'Username', 'Role', 'Date Registered', 'Last Login'],
+      rows,
+      {
+        title: 'EGOS — Registered Pharmacy Accounts (' + branch + ')',
+        subtitle: list.length + ' pharmacies · ' + rows.length + ' accounts · Generated ' + sysDate(new Date()) + ' by ' + currentUser.username,
+        sheetName: 'Registered Pharmacies'
+      }
+    );
+  }
+  document.getElementById('pharmacyListExportBtn').addEventListener('click', exportPharmacyList);
+
   document.getElementById('pharmacyListSearch').addEventListener('input', filterPharmacyList);
   document.getElementById('pharmacyListBranchFilter').addEventListener('change', filterPharmacyList);
 
@@ -5449,6 +5518,7 @@
     if (error) {
       container.innerHTML = '<p style="font-size:13px; color:#a02b1f;">Error loading accounts.</p>';
       lastManageAdminsData = [];
+      currentManageAdminsFiltered = [];
       return;
     }
 
@@ -5459,6 +5529,37 @@
   }
 
   document.getElementById('manageAdminsTypeFilter').addEventListener('change', loadManageAdmins);
+
+  // Export ng Manage Accounts (staff o pharmacy, naka-filter sa search); sariling branch lang para sa BRANCH_ADMIN (server)
+  async function exportManageAccounts() {
+    const list = currentManageAdminsFiltered || [];
+    if (list.length === 0) {
+      Swal.fire({ icon: 'info', title: 'Nothing to export', text: 'No accounts match the current filter.' });
+      return;
+    }
+    const isStaff = document.getElementById('manageAdminsTypeFilter').value === 'STAFF';
+    const headers = isStaff
+      ? ['No.', 'Username', 'Department / Facility', 'Branch', 'Email', 'Employee ID No.', 'Status', 'Role']
+      : ['No.', 'Username', 'Pharmacy Name', 'Branch', 'Accreditation No.', 'Email', 'Status', 'Role'];
+    const rows = list.map(function(u, i) {
+      return isStaff
+        ? [i + 1, u.username, u.facility || '—', u.branch || '—', u.email || '—', u.employee_id_no || '—', u.status, u.role]
+        : [i + 1, u.username, u.facility || '—', u.branch || '—', u.accreditation_no || '—', u.email || '—', u.status, u.role];
+    });
+    const label = isStaff ? 'PhilHealth Staff' : 'Pharmacy';
+    const branch = exportBranchLabel('');
+    await downloadStyledExcel(
+      'EGOS_' + label.replace(/\s+/g, '_') + '_Accounts_' + branch.replace(/\s+/g, '_') + '_' + exportDateStamp() + '.xlsx',
+      headers,
+      rows,
+      {
+        title: 'EGOS — ' + label + ' Accounts (' + branch + ')',
+        subtitle: rows.length + ' accounts · Generated ' + sysDate(new Date()) + ' by ' + currentUser.username,
+        sheetName: label + ' Accounts'
+      }
+    );
+  }
+  document.getElementById('manageAdminsExportBtn').addEventListener('click', exportManageAccounts);
 
   let manageAdminsPageNum = 1;
   let currentManageAdminsFiltered = [];

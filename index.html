@@ -5464,37 +5464,52 @@
     return currentUser.role === 'ADMIN' ? (selectedBranch || 'ALL BRANCHES') : (currentUser.branch || '—');
   }
 
-  // Export ng Registered Pharmacies: isang row bawat registered account (naka-filter sa kasalukuyang search/branch)
+  // Export ng Registered Pharmacies: LAHAT ng account (admin at staff; pending, approved, deactivated)
+  // para ma-monitor ng IT. Server ang naglilimita sa branch; dito sinusunod lang ang search at branch filter.
   async function exportPharmacyList() {
-    const list = currentPharmacyListFiltered || [];
-    const rows = [];
-    list.forEach(function(p) {
-      (p.accounts || []).forEach(function(a) {
-        rows.push([
-          rows.length + 1,
-          p.branch || '—',
-          p.facility || '—',
-          p.accreditation_no || '—',
-          a.username || '—',
-          a.role === 'PHARMACY_ADMIN' ? 'Pharmacy Admin' : 'Pharmacy Staff',
-          sysDate(a.created_at),
-          a.last_login ? sysDate(a.last_login) : 'Never'
-        ]);
-      });
-    });
-    if (rows.length === 0) {
-      Swal.fire({ icon: 'info', title: 'Nothing to export', text: 'No registered accounts match the current filter.' });
+    const { data, error } = await sb.rpc('get_pharmacy_accounts_export');
+    if (error) {
+      Swal.fire({ icon: 'error', title: 'Export failed', text: 'Could not load pharmacy accounts. Please try again.' });
       return;
     }
-    const branch = exportBranchLabel(document.getElementById('pharmacyListBranchFilter').value);
+    const term = document.getElementById('pharmacyListSearch').value.trim().toUpperCase();
+    const selectedBranch = document.getElementById('pharmacyListBranchFilter').value;
+    const list = (data || []).filter(function(a) {
+      const matchesTerm = (a.facility || '').toUpperCase().includes(term) ||
+                          (a.accreditation_no || '').toUpperCase().includes(term) ||
+                          (a.username || '').toUpperCase().includes(term);
+      return matchesTerm && (!selectedBranch || a.branch === selectedBranch);
+    });
+    if (list.length === 0) {
+      Swal.fire({ icon: 'info', title: 'Nothing to export', text: 'No pharmacy accounts match the current filter.' });
+      return;
+    }
+    const rows = list.map(function(a, i) {
+      return [
+        i + 1,
+        a.branch || '—',
+        a.facility || '—',
+        a.accreditation_no || '—',
+        a.username || '—',
+        a.role === 'PHARMACY_ADMIN' ? 'Pharmacy Admin' : 'Pharmacy Staff',
+        a.status === 'PENDING' ? 'PENDING APPROVAL' : (a.status || '—'),
+        sysDate(a.created_at),
+        a.approved_by || '—',
+        a.last_login ? sysDate(a.last_login) : 'Never'
+      ];
+    });
+    const pharmacyCount = new Set(list.map(function(a) { return a.accreditation_no; })).size;
+    const count = function(s) { return list.filter(function(a) { return a.status === s; }).length; };
+    const branch = exportBranchLabel(selectedBranch);
     await downloadStyledExcel(
-      'EGOS_Registered_Pharmacies_' + branch.replace(/\s+/g, '_') + '_' + exportDateStamp() + '.xlsx',
-      ['No.', 'Branch', 'Pharmacy Name', 'Accreditation No.', 'Username', 'Role', 'Date Registered', 'Last Login'],
+      'EGOS_Pharmacy_Accounts_' + branch.replace(/\s+/g, '_') + '_' + exportDateStamp() + '.xlsx',
+      ['No.', 'Branch', 'Pharmacy Name', 'Accreditation No.', 'Username', 'Role', 'Status', 'Date Registered', 'Approved By', 'Last Login'],
       rows,
       {
-        title: 'EGOS — Registered Pharmacy Accounts (' + branch + ')',
-        subtitle: list.length + ' pharmacies · ' + rows.length + ' accounts · Generated ' + sysDate(new Date()) + ' by ' + currentUser.username,
-        sheetName: 'Registered Pharmacies'
+        title: 'EGOS — Pharmacy Accounts (' + branch + ')',
+        subtitle: pharmacyCount + ' pharmacies · ' + rows.length + ' accounts (' + count('APPROVED') + ' approved, ' +
+          count('PENDING') + ' pending, ' + count('DEACTIVATED') + ' deactivated) · Generated ' + sysDate(new Date()) + ' by ' + currentUser.username,
+        sheetName: 'Pharmacy Accounts'
       }
     );
   }
